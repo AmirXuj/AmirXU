@@ -1,7 +1,7 @@
 name: Build AmirXu
 on: workflow_dispatch
 permissions:
-  contents: read
+  contents: write
 env:
   SOURCE_REF: 10e2db9bae2b1dc26bb526f66430546466c5c267
   CORE_REF: facb82a36091050e9171ca57b3b3ee8434006b27
@@ -117,6 +117,9 @@ jobs:
                   base.resize((s, s), Image.LANCZOS).save(d / f"{name}.png")
           PY
           python3 brand.py app-src "$GITHUB_REPOSITORY"
+          # every run is its own version: 1.9.6.<run number>
+          sed -i "s/versionName = \"1.9.6\"/versionName = \"1.9.6.$GITHUB_RUN_NUMBER\"/; s/versionCode = 1906/versionCode = $((1906 + GITHUB_RUN_NUMBER * 10))/" app-src/app/build.gradle.kts
+          sed -i 's/ArasClient_/AmirXu_/g' app-src/app/src/main/java/com/aras/client/handler/UpdateCheckerManager.kt
       - name: Build signed APK
         working-directory: app-src
         env:
@@ -134,3 +137,10 @@ jobs:
           done
       - uses: actions/upload-artifact@v4
         with: {name: AmirXu-APK, path: out/*.apk, if-no-files-found: error}
+      - name: Publish release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          v="1.9.6.$GITHUB_RUN_NUMBER"
+          gh release create "v$v" out/*.apk --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" \
+            --title "AmirXu $v" --notes "Based on ArasTey/ArasClient@$SOURCE_REF (GPL-3.0). Most phones: arm64-v8a."
