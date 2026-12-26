@@ -1,0 +1,136 @@
+name: Build AmirXu
+on: workflow_dispatch
+permissions:
+  contents: read
+env:
+  SOURCE_REF: 10e2db9bae2b1dc26bb526f66430546466c5c267
+  CORE_REF: facb82a36091050e9171ca57b3b3ee8434006b27
+  BINDINGS_REF: 15ae2f7b742f1e5ba2cb04fa840905c60db97061
+  NDK_VERSION: "27.2.12479018"
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    steps:
+      - name: Check signing secrets
+        env:
+          K: ${{ secrets.KEYSTORE_B64 }}
+          P: ${{ secrets.KEYSTORE_PASSWORD }}
+        run: |
+          if [ -z "$K" ] || [ -z "$P" ]; then
+            echo "::error::Add the secrets KEYSTORE_B64 and KEYSTORE_PASSWORD first"; exit 1
+          fi
+      - uses: actions/checkout@v4
+        with: {repository: ArasTey/ArasClient, ref: "${{ env.SOURCE_REF }}", path: app-src, persist-credentials: false}
+      - uses: actions/checkout@v4
+        with: {repository: ArasTey/xray-core, ref: "${{ env.CORE_REF }}", path: xray-core-src, persist-credentials: false}
+      - uses: actions/checkout@v4
+        with: {repository: ArasTey/AndroidLibXrayLite, ref: "${{ env.BINDINGS_REF }}", path: core-bindings, persist-credentials: false}
+      - uses: actions/setup-go@v5
+        with: {go-version: "1.27", cache: false}
+      - uses: actions/setup-java@v4
+        with: {distribution: temurin, java-version: "17"}
+      - name: Build the core
+        run: |
+          set -euo pipefail
+          yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --licenses > /dev/null || true
+          "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "platforms;android-24" "ndk;$NDK_VERSION" > /dev/null
+          export ANDROID_NDK_HOME="$ANDROID_HOME/ndk/$NDK_VERSION"
+          export PATH="$PATH:$(go env GOPATH)/bin"
+          mkdir -p core-bindings/assets
+          for f in geoip geosite; do
+            curl -fsSL --retry 3 -o core-bindings/assets/$f.dat \
+              https://github.com/FDeghy/Iran-v2ray-rules/releases/latest/download/$f.dat
+          done
+          go install golang.org/x/mobile/cmd/gomobile@latest
+          go install golang.org/x/mobile/cmd/gobind@latest
+          gomobile init
+          cd core-bindings
+          go mod edit -replace=github.com/xtls/xray-core=../xray-core-src
+          go mod edit -dropreplace=github.com/patterniha/xray-core || true
+          go mod tidy
+          gomobile bind -androidapi 24 -trimpath -ldflags='-s -w -buildid= -checklinkname=0' \
+            -o "$GITHUB_WORKSPACE/app-src/app/libs/aras-core.aar" ./
+      - name: Apply AmirXu name and logo
+        run: |
+          set -euo pipefail
+          pip install --quiet pillow
+          cp /usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf app-src/font.ttf
+          cat > brand.py <<'PY'
+          import os, re, sys, pathlib
+          from PIL import Image, ImageDraw, ImageFont
+
+          root = pathlib.Path(sys.argv[1]); repo = sys.argv[2]
+          main = root / "app/src/main"
+
+          def sub(path, old, new):
+              p = root / path
+              s = p.read_text(encoding="utf-8")
+              if old not in s: sys.exit(f"not found in {path}: {old}")
+              p.write_text(s.replace(old, new), encoding="utf-8")
+
+          J = "app/src/main/java/com/aras/client/"
+          sub("app/build.gradle.kts", 'applicationId = "com.aras.client"', 'applicationId = "com.amirxu.client"')
+          sub(J + "util/Utils.kt", 'startsWith("com.aras.client")', 'startsWith("com.amirxu.client")')
+          sub("app/src/main/res/xml/shortcuts.xml", 'targetPackage="com.aras.client"', 'targetPackage="com.amirxu.client"')
+          sub("app/src/main/res/values/strings.xml", '>ArasClient</string>', '>AmirXu</string>')
+          sub(J + "ui/main/MainTopBar.kt", '"Aras",', '"Amir",')
+          sub(J + "ui/main/MainTopBar.kt", '"Client",', '"Xu",')
+          sub(J + "ui/compose/ThemePicker.kt", 'text = "ArasClient"', 'text = "AmirXu"')
+          # never offer the original app as an "update"
+          sub(J + "AppConfig.kt", "repos/ArasTey/ArasClient/releases", f"repos/{repo}/releases")
+          sub(J + "AppConfig.kt", '"$GITHUB_URL/ArasTey/ArasClient/releases"', f'"$GITHUB_URL/{repo}/releases"')
+
+          # XU logo
+          def gradient(size):
+              g = Image.new("RGBA", (size, size))
+              d = ImageDraw.Draw(g)
+              for y in range(size):
+                  t = min(1, max(0, (y / size - 0.3) / 0.4))
+                  d.line([(0, y), (size, y)], fill=(int(120 - 90*t), int(225 - 115*t), 255, 255))
+              return g
+
+          font_path = root / "font.ttf"
+          def logo(size, frac):
+              mask = Image.new("L", (size, size), 0)
+              d = ImageDraw.Draw(mask)
+              f = ImageFont.truetype(str(font_path), size)
+              l, t, r, b = d.textbbox((0, 0), "XU", font=f)
+              f = ImageFont.truetype(str(font_path), int(size * size * frac / (r - l)))
+              l, t, r, b = d.textbbox((0, 0), "XU", font=f)
+              d.text(((size - (r - l)) / 2 - l, (size - (b - t)) / 2 - t), "XU", font=f, fill=255)
+              out = Image.new("RGBA", (size, size), (0, 0, 0, 0))
+              out.paste(gradient(size), (0, 0), mask)
+              return out
+
+          bg = (5, 46, 133, 255)
+          for dens, k in {"mdpi": 1, "hdpi": 1.5, "xhdpi": 2, "xxhdpi": 3, "xxxhdpi": 4}.items():
+              d = main / f"res/mipmap-{dens}"
+              logo(int(108*k), 0.50).save(d / "ic_launcher_foreground.png")
+              s = int(48*k); big = s * 4
+              for name, shape in (("ic_launcher", "square"), ("ic_launcher_round", "round")):
+                  base = Image.new("RGBA", (big, big), (0, 0, 0, 0))
+                  dr = ImageDraw.Draw(base)
+                  if shape == "round": dr.ellipse([0, 0, big-1, big-1], fill=bg)
+                  else: dr.rounded_rectangle([0, 0, big-1, big-1], big//6, fill=bg)
+                  base.alpha_composite(logo(big, 0.68))
+                  base.resize((s, s), Image.LANCZOS).save(d / f"{name}.png")
+          PY
+          python3 brand.py app-src "$GITHUB_REPOSITORY"
+      - name: Build signed APK
+        working-directory: app-src
+        env:
+          K: ${{ secrets.KEYSTORE_B64 }}
+          P: ${{ secrets.KEYSTORE_PASSWORD }}
+        run: |
+          set -euo pipefail
+          echo "$K" | base64 -d > release.jks
+          printf 'storeFile=release.jks\nstorePassword=%s\nkeyAlias=amirxu\nkeyPassword=%s\n' "$P" "$P" > keystore.properties
+          chmod +x gradlew
+          ./gradlew --no-daemon :app:assembleRelease "-PABI_FILTERS=arm64-v8a;armeabi-v7a"
+          mkdir -p ../out
+          for apk in app/build/outputs/apk/release/*.apk; do
+            n=$(basename "$apk"); cp "$apk" "../out/${n/ArasClient/AmirXu}"
+          done
+      - uses: actions/upload-artifact@v4
+        with: {name: AmirXu-APK, path: out/*.apk, if-no-files-found: error}
